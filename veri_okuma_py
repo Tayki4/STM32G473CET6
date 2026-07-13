@@ -2,7 +2,7 @@ import serial
 import time
 
 # COM port numarasını kendi bilgisayarına göre güncelle
-PORT = 'COM3' 
+PORT = 'COM5' 
 # En yaygın Baud Rate değerleri 9600 veya 115200'dür
 BAUD_RATE = 115200 
 
