@@ -277,6 +277,9 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
     
     HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
     HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+    
+    // İşlemci sıfırlandığında zamanın kaybolmaması için imzamızı atıyoruz
+    HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, 0x32F2);
   }
   else
   {

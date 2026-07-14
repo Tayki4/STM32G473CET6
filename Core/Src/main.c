@@ -315,7 +315,11 @@ static void MX_RTC_Init(void)
   }
 
   /* USER CODE BEGIN Check_RTC_BKUP */
-
+  if (HAL_RTCEx_BKUPRead(&hrtc, RTC_BKP_DR0) == 0x32F2)
+  {
+    // Saat zaten ayarlanmış ve pilden çalışıyor. 0'lamamak için fonksiyondan çık.
+    return;
+  }
   /* USER CODE END Check_RTC_BKUP */
 
   /** Initialize RTC and set the Time and Date
@@ -446,6 +450,9 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
                sTime.Seconds = RxData[5];
                HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
                HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+               
+               // Saatin pilde tutulduğunu sisteme bildirmek için Backup Register'a imzamızı atıyoruz
+               HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, 0x32F2);
             }
             else if (RxHeader.Identifier == 0x100 || RxHeader.Identifier == 0x101) // Data channels
             {
