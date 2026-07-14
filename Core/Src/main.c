@@ -48,6 +48,7 @@ FDCAN_HandleTypeDef hfdcan1;
 RTC_HandleTypeDef hrtc;
 
 /* USER CODE BEGIN PV */
+volatile uint8_t can_rx_flag = 0;
 extern volatile uint8_t usb_rx_flag;
 extern volatile uint16_t usb_rx_len;
 extern uint8_t UserRxBufferFS[];
@@ -100,7 +101,33 @@ int main(void)
   MX_RTC_Init();
   MX_FDCAN1_Init();
   /* USER CODE BEGIN 2 */
+  FDCAN_FilterTypeDef sFilterConfig;
 
+  // Data Filter (0x100 and 0x101)
+  sFilterConfig.IdType = FDCAN_STANDARD_ID;
+  sFilterConfig.FilterIndex = 0;
+  sFilterConfig.FilterType = FDCAN_FILTER_DUAL;
+  sFilterConfig.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+  sFilterConfig.FilterID1 = 0x100;
+  sFilterConfig.FilterID2 = 0x101;
+  HAL_FDCAN_ConfigFilter(&hfdcan1, &sFilterConfig);
+
+  // Time Filter (0x200)
+  sFilterConfig.FilterIndex = 1;
+  sFilterConfig.FilterType = FDCAN_FILTER_MASK;
+  sFilterConfig.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
+  sFilterConfig.FilterID1 = 0x200;
+  sFilterConfig.FilterID2 = 0x7FF; // Match exactly 0x200
+  HAL_FDCAN_ConfigFilter(&hfdcan1, &sFilterConfig);
+
+  // Reject non-matching frames
+  HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE);
+
+  // Enable Interrupts on Rx FIFO 0 New Message via bare-metal registers
+  FDCAN1->IE |= FDCAN_IE_RF0NE;
+  FDCAN1->ILE |= FDCAN_ILE_EINT0;
+  
+  HAL_FDCAN_Start(&hfdcan1);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -126,6 +153,41 @@ int main(void)
       
       CDC_Transmit_FS((uint8_t*)tx_buf, strlen(tx_buf));
     }
+
+    if (can_rx_flag)
+    {
+      can_rx_flag = 0;
+      FDCAN_RxHeaderTypeDef RxHeader;
+      uint8_t RxData[8];
+      
+      // FIFO 0 Fill Level check (Bare-metal approach for F0FL)
+      while ((FDCAN1->RXF0S & FDCAN_RXF0S_F0FL) > 0)
+      {
+        if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK)
+        {
+          if (RxHeader.Identifier == 0x200) // Time data
+          {
+             RTC_TimeTypeDef sTime = {0};
+             RTC_DateTypeDef sDate = {0};
+             sDate.Date = RxData[0];
+             sDate.Month = RxData[1];
+             sDate.Year = RxData[2];
+             sTime.Hours = RxData[3];
+             sTime.Minutes = RxData[4];
+             sTime.Seconds = RxData[5];
+             HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
+             HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+          }
+          else if (RxHeader.Identifier == 0x100 || RxHeader.Identifier == 0x101) // Data channels
+          {
+             char usb_msg[64];
+             sprintf(usb_msg, "CAN RX ID: 0x%lX, Data: %02X %02X %02X %02X %02X %02X %02X %02X\r\n", 
+                     RxHeader.Identifier, RxData[0], RxData[1], RxData[2], RxData[3], RxData[4], RxData[5], RxData[6], RxData[7]);
+             CDC_Transmit_FS((uint8_t*)usb_msg, strlen(usb_msg));
+          }
+        }
+      }
+    }
     
     // Eğer bilgisayardan bir komut gelirse yakalamak isterseniz diye RX flag yapısı korundu:
     if (usb_rx_flag)
@@ -144,6 +206,31 @@ int main(void)
         
         HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
         HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+      }
+      else
+      {
+        // PC'den yollanan bilgiyi USB çıkışıyla dışarı yolla (Echo)
+        char usb_tx_buf[128];
+        snprintf(usb_tx_buf, sizeof(usb_tx_buf), "PC'den alindi: %.*s\r\n", usb_rx_len, UserRxBufferFS);
+        CDC_Transmit_FS((uint8_t*)usb_tx_buf, strlen(usb_tx_buf));
+
+        // PC'den yollanan bilgiyi CAN çıkışıyla da dışarı yolla
+        FDCAN_TxHeaderTypeDef TxHeader;
+        TxHeader.Identifier = 0x300;
+        TxHeader.IdType = FDCAN_STANDARD_ID;
+        TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+        TxHeader.DataLength = FDCAN_DLC_BYTES_8;
+        TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+        TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+        TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
+        TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+        TxHeader.MessageMarker = 0;
+        
+        uint8_t TxData[8] = {0};
+        uint16_t copy_len = usb_rx_len > 8 ? 8 : usb_rx_len;
+        memcpy(TxData, UserRxBufferFS, copy_len);
+        
+        HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData);
       }
       usb_rx_flag = 0;
     }

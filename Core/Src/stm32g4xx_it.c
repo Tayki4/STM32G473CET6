@@ -58,7 +58,7 @@
 extern PCD_HandleTypeDef hpcd_USB_FS;
 extern FDCAN_HandleTypeDef hfdcan1;
 /* USER CODE BEGIN EV */
-
+extern volatile uint8_t can_rx_flag;
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -219,7 +219,12 @@ void USB_LP_IRQHandler(void)
 void FDCAN1_IT0_IRQHandler(void)
 {
   /* USER CODE BEGIN FDCAN1_IT0_IRQn 0 */
-
+  if (FDCAN1->IR & FDCAN_IR_RF0N)
+  {
+    FDCAN1->IR = FDCAN_IR_RF0N; // Clear the new message flag
+    can_rx_flag = 1;
+  }
+  return; // Skip HAL handler according to ECU rule
   /* USER CODE END FDCAN1_IT0_IRQn 0 */
   HAL_FDCAN_IRQHandler(&hfdcan1);
   /* USER CODE BEGIN FDCAN1_IT0_IRQn 1 */
