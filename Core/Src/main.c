@@ -152,6 +152,21 @@ int main(void)
               sDate.Date, sDate.Month, sDate.Year);
       
       CDC_Transmit_FS((uint8_t*)tx_buf, strlen(tx_buf));
+
+      // PCAN-View üzerinden veri geldiğini görebilmeniz için saniyede 1 kez CAN'den "Heartbeat" (0x500) gönderiyoruz:
+      FDCAN_TxHeaderTypeDef TxHeader;
+      TxHeader.Identifier = 0x500;
+      TxHeader.IdType = FDCAN_STANDARD_ID;
+      TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+      TxHeader.DataLength = FDCAN_DLC_BYTES_8;
+      TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+      TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+      TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
+      TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+      TxHeader.MessageMarker = 0;
+      
+      uint8_t heartbeat_data[8] = {0xAA, 0xBB, 0xCC, sTime.Seconds, 0, 0, 0, 0};
+      HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, heartbeat_data);
     }
 
     if (can_rx_flag)
