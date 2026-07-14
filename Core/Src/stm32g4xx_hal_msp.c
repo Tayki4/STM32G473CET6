@@ -89,36 +89,34 @@ void HAL_MspInit(void)
 void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef* hfdcan)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
-  if(hfdcan->Instance==FDCAN1)
+  if(hfdcan->Instance==FDCAN3)
   {
-    /* USER CODE BEGIN FDCAN1_MspInit 0 */
+    /* USER CODE BEGIN FDCAN3_MspInit 0 */
 
-    /* USER CODE END FDCAN1_MspInit 0 */
+    /* USER CODE END FDCAN3_MspInit 0 */
     LL_RCC_SetFDCANClockSource(LL_RCC_FDCAN_CLKSOURCE_PCLK1);
 
     /* Peripheral clock enable */
     __HAL_RCC_FDCAN_CLK_ENABLE();
 
     __HAL_RCC_GPIOB_CLK_ENABLE();
-    /**FDCAN1 GPIO Configuration
-    PB8-BOOT0     ------> FDCAN1_RX
-    PB9     ------> FDCAN1_TX
+    /**FDCAN3 GPIO Configuration
+    PB3     ------> FDCAN3_RX
+    PB4     ------> FDCAN3_TX
     */
-    GPIO_InitStruct.Pin = GPIO_PIN_8|GPIO_PIN_9;
+    GPIO_InitStruct.Pin = GPIO_PIN_3|GPIO_PIN_4;
     GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    GPIO_InitStruct.Alternate = GPIO_AF9_FDCAN1;
+    GPIO_InitStruct.Alternate = GPIO_AF11_FDCAN3;
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-    /* FDCAN1 interrupt Init */
-    HAL_NVIC_SetPriority(FDCAN1_IT0_IRQn, 0, 0);
-    HAL_NVIC_EnableIRQ(FDCAN1_IT0_IRQn);
-    HAL_NVIC_SetPriority(FDCAN1_IT1_IRQn, 0, 0);
-    HAL_NVIC_EnableIRQ(FDCAN1_IT1_IRQn);
-    /* USER CODE BEGIN FDCAN1_MspInit 1 */
+    /* FDCAN3 interrupt Init */
+    HAL_NVIC_SetPriority(FDCAN3_IT0_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(FDCAN3_IT0_IRQn);
+    /* USER CODE BEGIN FDCAN3_MspInit 1 */
 
-    /* USER CODE END FDCAN1_MspInit 1 */
+    /* USER CODE END FDCAN3_MspInit 1 */
 
   }
 
@@ -132,26 +130,25 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef* hfdcan)
   */
 void HAL_FDCAN_MspDeInit(FDCAN_HandleTypeDef* hfdcan)
 {
-  if(hfdcan->Instance==FDCAN1)
+  if(hfdcan->Instance==FDCAN3)
   {
-    /* USER CODE BEGIN FDCAN1_MspDeInit 0 */
+    /* USER CODE BEGIN FDCAN3_MspDeInit 0 */
 
-    /* USER CODE END FDCAN1_MspDeInit 0 */
+    /* USER CODE END FDCAN3_MspDeInit 0 */
     /* Peripheral clock disable */
     __HAL_RCC_FDCAN_CLK_DISABLE();
 
-    /**FDCAN1 GPIO Configuration
-    PB8-BOOT0     ------> FDCAN1_RX
-    PB9     ------> FDCAN1_TX
+    /**FDCAN3 GPIO Configuration
+    PB3     ------> FDCAN3_RX
+    PB4     ------> FDCAN3_TX
     */
-    HAL_GPIO_DeInit(GPIOB, GPIO_PIN_8|GPIO_PIN_9);
+    HAL_GPIO_DeInit(GPIOB, GPIO_PIN_3|GPIO_PIN_4);
 
-    /* FDCAN1 interrupt DeInit */
-    HAL_NVIC_DisableIRQ(FDCAN1_IT0_IRQn);
-    HAL_NVIC_DisableIRQ(FDCAN1_IT1_IRQn);
-    /* USER CODE BEGIN FDCAN1_MspDeInit 1 */
+    /* FDCAN3 interrupt DeInit */
+    HAL_NVIC_DisableIRQ(FDCAN3_IT0_IRQn);
+    /* USER CODE BEGIN FDCAN3_MspDeInit 1 */
 
-    /* USER CODE END FDCAN1_MspDeInit 1 */
+    /* USER CODE END FDCAN3_MspDeInit 1 */
   }
 
 }
@@ -169,11 +166,40 @@ void HAL_RTC_MspInit(RTC_HandleTypeDef* hrtc)
     /* USER CODE BEGIN RTC_MspInit 0 */
 
     /* USER CODE END RTC_MspInit 0 */
-  if(LL_RCC_GetRTCClockSource() != LL_RCC_RTC_CLKSOURCE_LSI)
+  if(LL_RCC_GetRTCClockSource() != LL_RCC_RTC_CLKSOURCE_LSE)
   {
+    FlagStatus pwrclkchanged = RESET;
+    /* Update LSE configuration in Backup Domain control register */
+    /* Requires to enable write access to Backup Domain if necessary */
+    if (LL_APB1_GRP1_IsEnabledClock (LL_APB1_GRP1_PERIPH_PWR) != 1U)
+    {
+      /* Enables the PWR Clock and Enables access to the backup domain */
+      LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_PWR);
+      pwrclkchanged = SET;
+    }
+    if (LL_PWR_IsEnabledBkUpAccess () != 1U)
+    {
+      /* Enable write access to Backup domain */
+      LL_PWR_EnableBkUpAccess();
+      while (LL_PWR_IsEnabledBkUpAccess () == 0U)
+      {
+      }
+    }
     LL_RCC_ForceBackupDomainReset();
     LL_RCC_ReleaseBackupDomainReset();
-    LL_RCC_SetRTCClockSource(LL_RCC_RTC_CLKSOURCE_LSI);
+    LL_RCC_LSE_SetDriveCapability(LL_RCC_LSEDRIVE_LOW);
+    LL_RCC_LSE_Enable();
+
+   /* Wait till LSE is ready */
+    while(LL_RCC_LSE_IsReady() != 1)
+    {
+    }
+    LL_RCC_SetRTCClockSource(LL_RCC_RTC_CLKSOURCE_LSE);
+    /* Restore clock configuration if changed */
+    if (pwrclkchanged == SET)
+    {
+      LL_APB1_GRP1_DisableClock(LL_APB1_GRP1_PERIPH_PWR);
+    }
   }
 
     /* Peripheral clock enable */
@@ -206,6 +232,57 @@ void HAL_RTC_MspDeInit(RTC_HandleTypeDef* hrtc)
     /* USER CODE BEGIN RTC_MspDeInit 1 */
 
     /* USER CODE END RTC_MspDeInit 1 */
+  }
+
+}
+
+/**
+  * @brief TIM_Base MSP Initialization
+  * This function configures the hardware resources used in this example
+  * @param htim_base: TIM_Base handle pointer
+  * @retval None
+  */
+void HAL_TIM_Base_MspInit(TIM_HandleTypeDef* htim_base)
+{
+  if(htim_base->Instance==TIM4)
+  {
+    /* USER CODE BEGIN TIM4_MspInit 0 */
+
+    /* USER CODE END TIM4_MspInit 0 */
+    /* Peripheral clock enable */
+    __HAL_RCC_TIM4_CLK_ENABLE();
+    /* TIM4 interrupt Init */
+    HAL_NVIC_SetPriority(TIM4_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(TIM4_IRQn);
+    /* USER CODE BEGIN TIM4_MspInit 1 */
+
+    /* USER CODE END TIM4_MspInit 1 */
+
+  }
+
+}
+
+/**
+  * @brief TIM_Base MSP De-Initialization
+  * This function freeze the hardware resources used in this example
+  * @param htim_base: TIM_Base handle pointer
+  * @retval None
+  */
+void HAL_TIM_Base_MspDeInit(TIM_HandleTypeDef* htim_base)
+{
+  if(htim_base->Instance==TIM4)
+  {
+    /* USER CODE BEGIN TIM4_MspDeInit 0 */
+
+    /* USER CODE END TIM4_MspDeInit 0 */
+    /* Peripheral clock disable */
+    __HAL_RCC_TIM4_CLK_DISABLE();
+
+    /* TIM4 interrupt DeInit */
+    HAL_NVIC_DisableIRQ(TIM4_IRQn);
+    /* USER CODE BEGIN TIM4_MspDeInit 1 */
+
+    /* USER CODE END TIM4_MspDeInit 1 */
   }
 
 }

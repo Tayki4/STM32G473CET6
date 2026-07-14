@@ -22,7 +22,8 @@
 #include "usbd_cdc_if.h"
 
 /* USER CODE BEGIN INCLUDE */
-
+#include "main.h"
+#include <string.h>
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -31,8 +32,8 @@
 
 /* USER CODE BEGIN PV */
 /* Private variables ---------------------------------------------------------*/
-volatile uint8_t usb_rx_flag = 0;
-volatile uint16_t usb_rx_len = 0;
+extern RTC_HandleTypeDef hrtc;
+extern FDCAN_HandleTypeDef hfdcan3;
 /* USER CODE END PV */
 
 /** @addtogroup STM32_USB_OTG_DEVICE_LIBRARY
@@ -262,8 +263,42 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
-  usb_rx_len = *Len;
-  usb_rx_flag = 1;
+  if (*Len >= 17 && strncmp((char*)Buf, "TIME:", 5) == 0)
+  {
+    RTC_TimeTypeDef sTime = {0};
+    RTC_DateTypeDef sDate = {0};
+    
+    sDate.Year = (Buf[5] - '0') * 10 + (Buf[6] - '0');
+    sDate.Month = (Buf[7] - '0') * 10 + (Buf[8] - '0');
+    sDate.Date = (Buf[9] - '0') * 10 + (Buf[10] - '0');
+    sTime.Hours = (Buf[11] - '0') * 10 + (Buf[12] - '0');
+    sTime.Minutes = (Buf[13] - '0') * 10 + (Buf[14] - '0');
+    sTime.Seconds = (Buf[15] - '0') * 10 + (Buf[16] - '0');
+    
+    HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
+    HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+  }
+  else
+  {
+    // PC'den yollanan bilgiyi CAN çıkışıyla doğrudan yolla (Interrupt İçinden)
+    FDCAN_TxHeaderTypeDef TxHeader;
+    TxHeader.Identifier = 0x300;
+    TxHeader.IdType = FDCAN_STANDARD_ID;
+    TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+    TxHeader.DataLength = FDCAN_DLC_BYTES_8;
+    TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+    TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
+    TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+    TxHeader.MessageMarker = 0;
+    
+    uint8_t TxData[8] = {0};
+    uint16_t copy_len = *Len > 8 ? 8 : *Len;
+    memcpy(TxData, Buf, copy_len);
+    
+    HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &TxHeader, TxData);
+  }
+
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
   USBD_CDC_ReceivePacket(&hUsbDeviceFS);
   return (USBD_OK);

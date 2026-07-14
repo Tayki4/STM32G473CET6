@@ -68,6 +68,8 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define CAN_STB_L_Pin GPIO_PIN_9
+#define CAN_STB_L_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

@@ -43,22 +43,22 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-FDCAN_HandleTypeDef hfdcan1;
+FDCAN_HandleTypeDef hfdcan3;
 
 RTC_HandleTypeDef hrtc;
 
+TIM_HandleTypeDef htim4;
+
 /* USER CODE BEGIN PV */
-volatile uint8_t can_rx_flag = 0;
-extern volatile uint8_t usb_rx_flag;
-extern volatile uint16_t usb_rx_len;
-extern uint8_t UserRxBufferFS[];
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_RTC_Init(void);
-static void MX_FDCAN1_Init(void);
+static void MX_FDCAN3_Init(void);
+static void MX_TIM4_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -99,8 +99,21 @@ int main(void)
   MX_GPIO_Init();
   MX_USB_Device_Init();
   MX_RTC_Init();
-  MX_FDCAN1_Init();
+  MX_FDCAN3_Init();
+  MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+
+  HAL_GPIO_WritePin(CAN_STB_L_GPIO_Port, CAN_STB_L_Pin, GPIO_PIN_RESET); // Set PB2 high to enable CAN transceiver
+
+  extern TIM_HandleTypeDef htim4;
+  HAL_TIM_Base_Start_IT(&htim4);
+
+   HAL_FDCAN_DeInit(&hfdcan3);
+    HAL_FDCAN_Init(&hfdcan3);
+  // Reject non-matching frames
+  HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE);
+
+
   FDCAN_FilterTypeDef sFilterConfig;
 
   // Data Filter (0x100 and 0x101)
@@ -109,8 +122,11 @@ int main(void)
   sFilterConfig.FilterType = FDCAN_FILTER_DUAL;
   sFilterConfig.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
   sFilterConfig.FilterID1 = 0x100;
-  sFilterConfig.FilterID2 = 0x101;
-  HAL_FDCAN_ConfigFilter(&hfdcan1, &sFilterConfig);
+  sFilterConfig.FilterID2 = 0x7FF;
+  if( HAL_FDCAN_ConfigFilter(&hfdcan3, &sFilterConfig) != HAL_OK )
+  {
+    Error_Handler();
+  }
 
   // Time Filter (0x200)
   sFilterConfig.FilterIndex = 1;
@@ -118,137 +134,39 @@ int main(void)
   sFilterConfig.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
   sFilterConfig.FilterID1 = 0x200;
   sFilterConfig.FilterID2 = 0x7FF; // Match exactly 0x200
-  HAL_FDCAN_ConfigFilter(&hfdcan1, &sFilterConfig);
-
-  // Reject non-matching frames
-  HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_REJECT, FDCAN_REJECT, FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE);
+  if( HAL_FDCAN_ConfigFilter(&hfdcan3, &sFilterConfig) != HAL_OK )
+  {
+    Error_Handler();
+  }
 
   // Enable Interrupts on Rx FIFO 0 New Message via bare-metal registers
-  FDCAN1->IE |= FDCAN_IE_RF0NE;
-  FDCAN1->ILE |= FDCAN_ILE_EINT0;
-  
-  HAL_FDCAN_Start(&hfdcan1);
+  // FDCAN3->IE |= FDCAN_IE_RF0NE;
+  // FDCAN3->ILE |= FDCAN_ILE_EINT0;
+    if(HAL_FDCAN_Start(&hfdcan3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  if(HAL_FDCAN_ActivateNotification(&hfdcan3, FDCAN_IT_RX_FIFO0_NEW_MESSAGE, FDCAN_RX_FIFO0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+__NOP();
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  uint32_t last_tx_time = 0;
   while (1)
   {
-    if (HAL_GetTick() - last_tx_time >= 1000)
-    {
-      RTC_TimeTypeDef sTime = {0};
-      RTC_DateTypeDef sDate = {0};
-      char tx_buf[64];
-
-      last_tx_time = HAL_GetTick();
-      
-      // HAL kuralları gereği Time ve Date arka arkaya okunmalıdır (Shadow register kilidi için)
-      HAL_RTC_GetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
-      HAL_RTC_GetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
-      
-      sprintf(tx_buf, "Saat: %02d:%02d:%02d - Tarih: %02d/%02d/20%02d\r\n", 
-              sTime.Hours, sTime.Minutes, sTime.Seconds,
-              sDate.Date, sDate.Month, sDate.Year);
-      
-      CDC_Transmit_FS((uint8_t*)tx_buf, strlen(tx_buf));
-
-      // PCAN-View üzerinden veri geldiğini görebilmeniz için saniyede 1 kez CAN'den "Heartbeat" (0x500) gönderiyoruz:
-      FDCAN_TxHeaderTypeDef TxHeader;
-      TxHeader.Identifier = 0x500;
-      TxHeader.IdType = FDCAN_STANDARD_ID;
-      TxHeader.TxFrameType = FDCAN_DATA_FRAME;
-      TxHeader.DataLength = FDCAN_DLC_BYTES_8;
-      TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-      TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
-      TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
-      TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-      TxHeader.MessageMarker = 0;
-      
-      uint8_t heartbeat_data[8] = {0xAA, 0xBB, 0xCC, sTime.Seconds, 0, 0, 0, 0};
-      HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, heartbeat_data);
-    }
-
-    if (can_rx_flag)
-    {
-      can_rx_flag = 0;
-      FDCAN_RxHeaderTypeDef RxHeader;
-      uint8_t RxData[8];
-      
-      // FIFO 0 Fill Level check (Bare-metal approach for F0FL)
-      while ((FDCAN1->RXF0S & FDCAN_RXF0S_F0FL) > 0)
-      {
-        if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK)
-        {
-          if (RxHeader.Identifier == 0x200) // Time data
-          {
-             RTC_TimeTypeDef sTime = {0};
-             RTC_DateTypeDef sDate = {0};
-             sDate.Date = RxData[0];
-             sDate.Month = RxData[1];
-             sDate.Year = RxData[2];
-             sTime.Hours = RxData[3];
-             sTime.Minutes = RxData[4];
-             sTime.Seconds = RxData[5];
-             HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
-             HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
-          }
-          else if (RxHeader.Identifier == 0x100 || RxHeader.Identifier == 0x101) // Data channels
-          {
-             char usb_msg[64];
-             sprintf(usb_msg, "CAN RX ID: 0x%lX, Data: %02X %02X %02X %02X %02X %02X %02X %02X\r\n", 
-                     RxHeader.Identifier, RxData[0], RxData[1], RxData[2], RxData[3], RxData[4], RxData[5], RxData[6], RxData[7]);
-             CDC_Transmit_FS((uint8_t*)usb_msg, strlen(usb_msg));
-          }
-        }
-      }
-    }
-    
-    // Eğer bilgisayardan bir komut gelirse yakalamak isterseniz diye RX flag yapısı korundu:
-    if (usb_rx_flag)
-    {
-      if (usb_rx_len >= 17 && strncmp((char*)UserRxBufferFS, "TIME:", 5) == 0)
-      {
-        RTC_TimeTypeDef sTime = {0};
-        RTC_DateTypeDef sDate = {0};
-        
-        sDate.Year = (UserRxBufferFS[5] - '0') * 10 + (UserRxBufferFS[6] - '0');
-        sDate.Month = (UserRxBufferFS[7] - '0') * 10 + (UserRxBufferFS[8] - '0');
-        sDate.Date = (UserRxBufferFS[9] - '0') * 10 + (UserRxBufferFS[10] - '0');
-        sTime.Hours = (UserRxBufferFS[11] - '0') * 10 + (UserRxBufferFS[12] - '0');
-        sTime.Minutes = (UserRxBufferFS[13] - '0') * 10 + (UserRxBufferFS[14] - '0');
-        sTime.Seconds = (UserRxBufferFS[15] - '0') * 10 + (UserRxBufferFS[16] - '0');
-        
-        HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
-        HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
-      }
-      else
-      {
-        // PC'den yollanan bilgiyi USB çıkışıyla dışarı yolla (Echo)
-        char usb_tx_buf[128];
-        snprintf(usb_tx_buf, sizeof(usb_tx_buf), "PC'den alindi: %.*s\r\n", usb_rx_len, UserRxBufferFS);
-        CDC_Transmit_FS((uint8_t*)usb_tx_buf, strlen(usb_tx_buf));
-
-        // PC'den yollanan bilgiyi CAN çıkışıyla da dışarı yolla
-        FDCAN_TxHeaderTypeDef TxHeader;
-        TxHeader.Identifier = 0x300;
-        TxHeader.IdType = FDCAN_STANDARD_ID;
-        TxHeader.TxFrameType = FDCAN_DATA_FRAME;
-        TxHeader.DataLength = FDCAN_DLC_BYTES_8;
-        TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-        TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
-        TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
-        TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-        TxHeader.MessageMarker = 0;
-        
-        uint8_t TxData[8] = {0};
-        uint16_t copy_len = usb_rx_len > 8 ? 8 : usb_rx_len;
-        memcpy(TxData, UserRxBufferFS, copy_len);
-        
-        HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData);
-      }
-      usb_rx_flag = 0;
-    }
+    /* 
+     * Kural 2 Gereği: SysTick tabanlı HAL_Delay() ve HAL_GetTick() kullanımı KALDIRILMIŞTIR.
+     * Döngüsel/periyodik işlemler (örn: saniyede bir USB saat veya CAN heartbeat yollamak)
+     * için lütfen donanımsal bir Timer (örneğin TIM4) kesmesi (HAL_TIM_PeriodElapsedCallback)
+     * kullanınız.
+     * Kural 3 Gereği: Bayrak (Flag) ile ana döngüde bekleme yapmak yasaklanmıştır, 
+     * veri işleme artık doğrudan ilgili Interrupt (Callback) fonksiyonlarında yapılmaktadır.
+     */
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -262,44 +180,54 @@ int main(void)
   */
 void SystemClock_Config(void)
 {
-  LL_FLASH_SetLatency(LL_FLASH_LATENCY_0);
-  while(LL_FLASH_GetLatency() != LL_FLASH_LATENCY_0)
+  LL_FLASH_SetLatency(LL_FLASH_LATENCY_4);
+  while(LL_FLASH_GetLatency() != LL_FLASH_LATENCY_4)
   {
   }
-  LL_PWR_SetRegulVoltageScaling(LL_PWR_REGU_VOLTAGE_SCALE1);
-  LL_RCC_HSI_Enable();
-   /* Wait till HSI is ready */
-  while(LL_RCC_HSI_IsReady() != 1)
+  LL_PWR_EnableRange1BoostMode();
+  LL_RCC_HSE_Enable();
+   /* Wait till HSE is ready */
+  while(LL_RCC_HSE_IsReady() != 1)
   {
   }
 
-  LL_RCC_HSI_SetCalibTrimming(64);
-  LL_RCC_LSI_Enable();
-   /* Wait till LSI is ready */
-  while(LL_RCC_LSI_IsReady() != 1)
+  LL_RCC_HSI48_Enable();
+   /* Wait till HSI48 is ready */
+  while(LL_RCC_HSI48_IsReady() != 1)
   {
   }
 
   LL_PWR_EnableBkUpAccess();
-  LL_RCC_PLL_ConfigDomain_48M(LL_RCC_PLLSOURCE_HSI, LL_RCC_PLLM_DIV_1, 12, LL_RCC_PLLQ_DIV_4);
-  LL_RCC_PLL_EnableDomain_48M();
+  LL_RCC_LSE_SetDriveCapability(LL_RCC_LSEDRIVE_LOW);
+  LL_RCC_LSE_Enable();
+   /* Wait till LSE is ready */
+  while(LL_RCC_LSE_IsReady() != 1)
+  {
+  }
+
+  LL_RCC_PLL_ConfigDomain_SYS(LL_RCC_PLLSOURCE_HSE, LL_RCC_PLLM_DIV_4, 85, LL_RCC_PLLR_DIV_2);
+  LL_RCC_PLL_EnableDomain_SYS();
   LL_RCC_PLL_Enable();
    /* Wait till PLL is ready */
   while(LL_RCC_PLL_IsReady() != 1)
   {
   }
 
-  LL_RCC_SetSysClkSource(LL_RCC_SYS_CLKSOURCE_HSI);
+  LL_RCC_SetSysClkSource(LL_RCC_SYS_CLKSOURCE_PLL);
+  LL_RCC_SetAHBPrescaler(LL_RCC_SYSCLK_DIV_2);
    /* Wait till System clock is ready */
-  while(LL_RCC_GetSysClkSource() != LL_RCC_SYS_CLKSOURCE_STATUS_HSI)
+  while(LL_RCC_GetSysClkSource() != LL_RCC_SYS_CLKSOURCE_STATUS_PLL)
   {
   }
+
+  /* Insure 1us transition state at intermediate medium speed clock*/
+  for (__IO uint32_t i = (170 >> 1); i !=0; i--);
 
   /* Set AHB prescaler*/
   LL_RCC_SetAHBPrescaler(LL_RCC_SYSCLK_DIV_1);
   LL_RCC_SetAPB1Prescaler(LL_RCC_APB1_DIV_1);
   LL_RCC_SetAPB2Prescaler(LL_RCC_APB2_DIV_1);
-  LL_SetSystemCoreClock(16000000);
+  LL_SetSystemCoreClock(170000000);
 
    /* Update the time base */
   if (HAL_InitTick (TICK_INT_PRIORITY) != HAL_OK)
@@ -309,45 +237,45 @@ void SystemClock_Config(void)
 }
 
 /**
-  * @brief FDCAN1 Initialization Function
+  * @brief FDCAN3 Initialization Function
   * @param None
   * @retval None
   */
-static void MX_FDCAN1_Init(void)
+static void MX_FDCAN3_Init(void)
 {
 
-  /* USER CODE BEGIN FDCAN1_Init 0 */
+  /* USER CODE BEGIN FDCAN3_Init 0 */
 
-  /* USER CODE END FDCAN1_Init 0 */
+  /* USER CODE END FDCAN3_Init 0 */
 
-  /* USER CODE BEGIN FDCAN1_Init 1 */
+  /* USER CODE BEGIN FDCAN3_Init 1 */
 
-  /* USER CODE END FDCAN1_Init 1 */
-  hfdcan1.Instance = FDCAN1;
-  hfdcan1.Init.ClockDivider = FDCAN_CLOCK_DIV1;
-  hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-  hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
-  hfdcan1.Init.AutoRetransmission = DISABLE;
-  hfdcan1.Init.TransmitPause = DISABLE;
-  hfdcan1.Init.ProtocolException = DISABLE;
-  hfdcan1.Init.NominalPrescaler = 4;
-  hfdcan1.Init.NominalSyncJumpWidth = 1;
-  hfdcan1.Init.NominalTimeSeg1 = 12;
-  hfdcan1.Init.NominalTimeSeg2 = 3;
-  hfdcan1.Init.DataPrescaler = 1;
-  hfdcan1.Init.DataSyncJumpWidth = 1;
-  hfdcan1.Init.DataTimeSeg1 = 1;
-  hfdcan1.Init.DataTimeSeg2 = 1;
-  hfdcan1.Init.StdFiltersNbr = 0;
-  hfdcan1.Init.ExtFiltersNbr = 0;
-  hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
-  if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK)
+  /* USER CODE END FDCAN3_Init 1 */
+  hfdcan3.Instance = FDCAN3;
+  hfdcan3.Init.ClockDivider = FDCAN_CLOCK_DIV1;
+  hfdcan3.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
+  hfdcan3.Init.Mode = FDCAN_MODE_NORMAL;
+  hfdcan3.Init.AutoRetransmission = DISABLE;
+  hfdcan3.Init.TransmitPause = DISABLE;
+  hfdcan3.Init.ProtocolException = DISABLE;
+  hfdcan3.Init.NominalPrescaler = 34;
+  hfdcan3.Init.NominalSyncJumpWidth = 1;
+  hfdcan3.Init.NominalTimeSeg1 = 10;
+  hfdcan3.Init.NominalTimeSeg2 = 9;
+  hfdcan3.Init.DataPrescaler = 1;
+  hfdcan3.Init.DataSyncJumpWidth = 1;
+  hfdcan3.Init.DataTimeSeg1 = 1;
+  hfdcan3.Init.DataTimeSeg2 = 1;
+  hfdcan3.Init.StdFiltersNbr = 2;
+  hfdcan3.Init.ExtFiltersNbr = 0;
+  hfdcan3.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
+  if (HAL_FDCAN_Init(&hfdcan3) != HAL_OK)
   {
     Error_Handler();
   }
-  /* USER CODE BEGIN FDCAN1_Init 2 */
+  /* USER CODE BEGIN FDCAN3_Init 2 */
 
-  /* USER CODE END FDCAN1_Init 2 */
+  /* USER CODE END FDCAN3_Init 2 */
 
 }
 
@@ -418,12 +346,58 @@ static void MX_RTC_Init(void)
 }
 
 /**
+  * @brief TIM4 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM4_Init(void)
+{
+
+  /* USER CODE BEGIN TIM4_Init 0 */
+
+  /* USER CODE END TIM4_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM4_Init 1 */
+
+  /* USER CODE END TIM4_Init 1 */
+  htim4.Instance = TIM4;
+  htim4.Init.Prescaler = 169;
+  htim4.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim4.Init.Period = 999;
+  htim4.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim4.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim4) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim4, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim4, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM4_Init 2 */
+
+  /* USER CODE END TIM4_Init 2 */
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
@@ -434,13 +408,90 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(CAN_STB_L_GPIO_Port, CAN_STB_L_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin : CAN_STB_L_Pin */
+  GPIO_InitStruct.Pin = CAN_STB_L_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(CAN_STB_L_GPIO_Port, &GPIO_InitStruct);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
+{
+    // Check if a new message is available in FIFO 0
+    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != 0) {
+        FDCAN_RxHeaderTypeDef RxHeader;
+        uint8_t RxData[8];
+        
+        // Read all available messages in FIFO 0 directly inside the interrupt
+        while (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK)
+        {
+            if (RxHeader.Identifier == 0x200) // Time data
+            {
+               RTC_TimeTypeDef sTime = {0};
+               RTC_DateTypeDef sDate = {0};
+               sDate.Date = RxData[0];
+               sDate.Month = RxData[1];
+               sDate.Year = RxData[2];
+               sTime.Hours = RxData[3];
+               sTime.Minutes = RxData[4];
+               sTime.Seconds = RxData[5];
+               HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
+               HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+            }
+            else if (RxHeader.Identifier == 0x100 || RxHeader.Identifier == 0x101) // Data channels
+            {
+               char usb_msg[64];
+               sprintf(usb_msg, "CAN RX ID: 0x%lX, Data: %02X %02X %02X %02X %02X %02X %02X %02X\r\n", 
+                       RxHeader.Identifier, RxData[0], RxData[1], RxData[2], RxData[3], RxData[4], RxData[5], RxData[6], RxData[7]);
+               CDC_Transmit_FS((uint8_t*)usb_msg, strlen(usb_msg));
+            }
+        }
+    }
+}
 
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  if (htim->Instance == TIM4)
+  {
+      RTC_TimeTypeDef sTime = {0};
+      RTC_DateTypeDef sDate = {0};
+      char tx_buf[64];
+      
+      // HAL kuralları gereği Time ve Date arka arkaya okunmalıdır
+      HAL_RTC_GetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
+      HAL_RTC_GetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+      
+      sprintf(tx_buf, "Saat: %02d:%02d:%02d - Tarih: %02d/%02d/20%02d\r\n", 
+              sTime.Hours, sTime.Minutes, sTime.Seconds,
+              sDate.Date, sDate.Month, sDate.Year);
+      
+      CDC_Transmit_FS((uint8_t*)tx_buf, strlen(tx_buf));
+
+      // PCAN-View üzerinden veri geldiğini görebilmeniz için saniyede 1 kez CAN'den "Heartbeat" (0x500) gönderiyoruz:
+      FDCAN_TxHeaderTypeDef TxHeader;
+      TxHeader.Identifier = 0x500;
+      TxHeader.IdType = FDCAN_STANDARD_ID;
+      TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+      TxHeader.DataLength = FDCAN_DLC_BYTES_8;
+      TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+      TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+      TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
+      TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+      TxHeader.MessageMarker = 0;
+      
+      uint8_t heartbeat_data[8] = {0xAA, 0xBB, 0xCC, sTime.Seconds, 0, 0, 0, 0};
+      HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &TxHeader, heartbeat_data);
+  }
+}
 /* USER CODE END 4 */
 
 /**

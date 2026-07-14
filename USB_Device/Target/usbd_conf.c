@@ -77,7 +77,7 @@ void HAL_PCD_MspInit(PCD_HandleTypeDef* pcdHandle)
   /* USER CODE BEGIN USB_MspInit 0 */
 
   /* USER CODE END USB_MspInit 0 */
-    LL_RCC_SetUSBClockSource(LL_RCC_USB_CLKSOURCE_PLL);
+    LL_RCC_SetUSBClockSource(LL_RCC_USB_CLKSOURCE_HSI48);
 
     /* Peripheral clock enable */
     __HAL_RCC_USB_CLK_ENABLE();
