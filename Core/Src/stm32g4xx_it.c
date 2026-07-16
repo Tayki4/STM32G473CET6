@@ -57,7 +57,6 @@
 /* External variables --------------------------------------------------------*/
 extern PCD_HandleTypeDef hpcd_USB_FS;
 extern FDCAN_HandleTypeDef hfdcan3;
-extern TIM_HandleTypeDef htim4;
 /* USER CODE BEGIN EV */
 extern volatile uint8_t can_rx_flag;
 /* USER CODE END EV */
@@ -220,9 +219,13 @@ void USB_LP_IRQHandler(void)
 void TIM4_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM4_IRQn 0 */
-
+  if (LL_TIM_IsActiveFlag_UPDATE(TIM4) == 1)
+  {
+      LL_TIM_ClearFlag_UPDATE(TIM4);
+      extern void Heartbeat_1ms_Tick(void);
+      Heartbeat_1ms_Tick();
+  }
   /* USER CODE END TIM4_IRQn 0 */
-  HAL_TIM_IRQHandler(&htim4);
   /* USER CODE BEGIN TIM4_IRQn 1 */
 
   /* USER CODE END TIM4_IRQn 1 */

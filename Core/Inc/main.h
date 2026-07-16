@@ -38,6 +38,8 @@ extern "C" {
 #include "stm32g4xx_ll_utils.h"
 #include "stm32g4xx_ll_pwr.h"
 #include "stm32g4xx_ll_dma.h"
+#include "stm32g4xx_ll_rtc.h"
+#include "stm32g4xx_ll_tim.h"
 #include "stm32g4xx_ll_gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -68,7 +70,7 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define CAN_STB_L_Pin GPIO_PIN_9
+#define CAN_STB_L_Pin LL_GPIO_PIN_9
 #define CAN_STB_L_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */

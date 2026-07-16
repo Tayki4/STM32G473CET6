@@ -24,6 +24,7 @@
 /* USER CODE BEGIN INCLUDE */
 #include "main.h"
 #include <string.h>
+#include "protocol.h"
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -32,7 +33,6 @@
 
 /* USER CODE BEGIN PV */
 /* Private variables ---------------------------------------------------------*/
-extern RTC_HandleTypeDef hrtc;
 extern FDCAN_HandleTypeDef hfdcan3;
 /* USER CODE END PV */
 
@@ -263,43 +263,65 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
-  if (*Len >= 17 && strncmp((char*)Buf, "TIME:", 5) == 0)
-  {
-    RTC_TimeTypeDef sTime = {0};
-    RTC_DateTypeDef sDate = {0};
-    
-    sDate.Year = (Buf[5] - '0') * 10 + (Buf[6] - '0');
-    sDate.Month = (Buf[7] - '0') * 10 + (Buf[8] - '0');
-    sDate.Date = (Buf[9] - '0') * 10 + (Buf[10] - '0');
-    sTime.Hours = (Buf[11] - '0') * 10 + (Buf[12] - '0');
-    sTime.Minutes = (Buf[13] - '0') * 10 + (Buf[14] - '0');
-    sTime.Seconds = (Buf[15] - '0') * 10 + (Buf[16] - '0');
-    
-    HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
-    HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
-    
-    // İşlemci sıfırlandığında zamanın kaybolmaması için imzamızı atıyoruz
-    HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, 0x32F2);
-  }
-  else
-  {
-    // PC'den yollanan bilgiyi CAN çıkışıyla doğrudan yolla (Interrupt İçinden)
-    FDCAN_TxHeaderTypeDef TxHeader;
-    TxHeader.Identifier = 0x300;
-    TxHeader.IdType = FDCAN_STANDARD_ID;
-    TxHeader.TxFrameType = FDCAN_DATA_FRAME;
-    TxHeader.DataLength = FDCAN_DLC_BYTES_8;
-    TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-    TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
-    TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
-    TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-    TxHeader.MessageMarker = 0;
-    
-    uint8_t TxData[8] = {0};
-    uint16_t copy_len = *Len > 8 ? 8 : *Len;
-    memcpy(TxData, Buf, copy_len);
-    
-    HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &TxHeader, TxData);
+  static uint8_t state = 0; // 0:START, 1:LEN, 2:CMD, 3:PAYLOAD, 4:CRC, 5:STOP
+  static uint8_t rx_len = 0;
+  static uint8_t rx_cmd = 0;
+  static uint8_t rx_payload[255];
+  static uint8_t rx_idx = 0;
+  static uint8_t rx_crc = 0;
+
+  for(uint32_t i=0; i<*Len; i++) {
+      uint8_t b = Buf[i];
+      switch(state) {
+          case 0:
+              if(b == PROTOCOL_START_BYTE) state = 1;
+              break;
+          case 1:
+              rx_len = b; rx_crc = b; rx_idx = 0;
+              state = 2;
+              break;
+          case 2:
+              rx_cmd = b; rx_crc ^= b;
+              state = (rx_len > 0) ? 3 : 4;
+              break;
+          case 3:
+              rx_payload[rx_idx++] = b; rx_crc ^= b;
+              if(rx_idx >= rx_len) state = 4;
+              break;
+          case 4:
+              state = (b == rx_crc) ? 5 : 0;
+              break;
+          case 5:
+              if(b == PROTOCOL_STOP_BYTE) {
+                  // Gelen paketi işle
+                  if (rx_cmd == CMD_DATA_TX && rx_len == sizeof(PayloadGenericData)) {
+                      PayloadGenericData* pkt;
+                      FDCAN_TxHeaderTypeDef TxHeader;
+                      uint8_t TxData[8] = {0};
+                      uint16_t copy_len;
+                      
+                      pkt = (PayloadGenericData*)rx_payload;
+                      
+                      // CAN Hattına doğrudan aktarım örneği
+                      TxHeader.Identifier = pkt->data_id;
+                      TxHeader.IdType = FDCAN_STANDARD_ID;
+                      TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+                      TxHeader.DataLength = FDCAN_DLC_BYTES_8;
+                      TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+                      TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+                      TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
+                      TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+                      TxHeader.MessageMarker = 0;
+                      
+                      copy_len = pkt->length > 8 ? 8 : pkt->length;
+                      memcpy(TxData, pkt->data, copy_len);
+                      
+                      HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan3, &TxHeader, TxData);
+                  }
+              }
+              state = 0;
+              break;
+      }
   }
 
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
