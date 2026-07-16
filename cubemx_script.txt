@@ -1,0 +1,3 @@
+config load "C:\Users\Taylan\Desktop\USB Haberleşme\g473cet6_test\g473cet6_test.ioc"
+project generate
+exit
